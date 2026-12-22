@@ -1,18 +1,27 @@
-from flask import Flask
+from flask import Flask, Response, request, session
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
+from datetime import datetime, timedelta, timezone
 import os
+import re
 from hmac import compare_digest
+from werkzeug.security import check_password_hash, generate_password_hash
 
-from flask import Response, request
 from flask_admin import Admin, AdminIndexView
 from flask_admin.contrib.sqla import ModelView
 
 app = Flask(__name__)
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///shop.db"
+app.config["SECRET_KEY"] = app.config.get("SECRET_KEY") or os.environ["SHOP_SECRET_KEY"]
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SHOP_COOKIE_SECURE") == "1"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
 db = SQLAlchemy(app)
 migrate = Migrate(app, db)
 SHIPPING_FEE = 30000
+PHONE_RE = re.compile(r"^09\d{9}$")
+DIGIT_TRANSLATION = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 class Product(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -22,6 +31,20 @@ class Product(db.Model):
     category = db.Column(db.String(50))
     weight_grams = db.Column(db.Integer)
     image_url = db.Column(db.String(500))
+
+class User(db.Model):
+    __tablename__ = "users"
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+    phone = db.Column(db.String(11), nullable=False, unique=True, index=True)
+    password_hash = db.Column(db.String(255), nullable=False)
+    created_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+    )
+
 
 class Order(db.Model):
     __tablename__ = "orders"
@@ -49,6 +72,121 @@ class OrderItem(db.Model):
 @app.get("/api/v1/health")
 def health():
     return {"status": "ok"}
+
+
+def normalize_phone(value):
+    if not isinstance(value, str):
+        return None
+    phone = value.strip().translate(DIGIT_TRANSLATION)
+    phone = re.sub(r"[\s\-()]", "", phone)
+    if phone.startswith("+98"):
+        phone = "0" + phone[3:]
+    elif phone.startswith("0098"):
+        phone = "0" + phone[4:]
+    elif phone.startswith("98") and len(phone) == 12:
+        phone = "0" + phone[2:]
+    return phone if PHONE_RE.fullmatch(phone) else None
+
+
+def serialize_user(user):
+    return {
+        "id": user.id,
+        "name": user.name,
+        "phone": user.phone,
+        "created_at": user.created_at.isoformat() + "Z",
+    }
+
+
+def current_user():
+    user_id = session.get("user_id")
+    if user_id is None:
+        return None
+    return db.session.get(User, user_id)
+
+
+def login_user(user):
+    session.clear()
+    session["user_id"] = user.id
+    session.permanent = True
+
+
+@app.post("/api/v1/auth/register")
+def register():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {"error": "بدنهٔ درخواست باید JSON باشد"}, 400
+
+    name = data.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return {"error": "نام و نام خانوادگی الزامی است", "field": "name"}, 400
+    name = " ".join(name.split())
+    if len(name) > 100:
+        return {"error": "نام بیش از حد طولانی است", "field": "name"}, 400
+
+    phone = normalize_phone(data.get("phone"))
+    if phone is None:
+        return {
+            "error": "شماره موبایل باید ۱۱ رقم و با ۰۹ شروع شود",
+            "field": "phone",
+        }, 400
+
+    password = data.get("password")
+    if not isinstance(password, str) or len(password) < 8:
+        return {
+            "error": "رمز عبور باید حداقل ۸ کاراکتر باشد",
+            "field": "password",
+        }, 400
+    if len(password) > 128:
+        return {
+            "error": "رمز عبور بیش از حد طولانی است",
+            "field": "password",
+        }, 400
+
+    if db.session.scalar(db.select(User).where(User.phone == phone)) is not None:
+        return {"error": "این شماره موبایل قبلاً ثبت شده است", "field": "phone"}, 409
+
+    user = User(
+        name=name,
+        phone=phone,
+        password_hash=generate_password_hash(password),
+    )
+    db.session.add(user)
+    db.session.commit()
+    login_user(user)
+    return {"user": serialize_user(user)}, 201
+
+
+@app.post("/api/v1/auth/login")
+def login():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {"error": "بدنهٔ درخواست باید JSON باشد"}, 400
+
+    phone = normalize_phone(data.get("phone"))
+    password = data.get("password")
+    if phone is None or not isinstance(password, str) or not password:
+        return {"error": "شماره موبایل یا رمز عبور اشتباه است"}, 401
+
+    user = db.session.scalar(db.select(User).where(User.phone == phone))
+    if user is None or not check_password_hash(user.password_hash, password):
+        return {"error": "شماره موبایل یا رمز عبور اشتباه است"}, 401
+
+    login_user(user)
+    return {"user": serialize_user(user)}
+
+
+@app.post("/api/v1/auth/logout")
+def logout():
+    session.clear()
+    return {"ok": True}
+
+
+@app.get("/api/v1/auth/me")
+def me():
+    user = current_user()
+    if user is None:
+        return {"error": "ابتدا وارد حساب کاربری خود شوید"}, 401
+    return {"user": serialize_user(user)}
 
 
 @app.get("/api/v1/products")
@@ -261,8 +399,15 @@ class OrderAdmin(AdminAccess, ModelView):
 class OrderItemAdmin(OrderAdmin):
     column_list = ("order_id", "product_id", "product_name", "quantity", "unit_price")
 
-app.config["SECRET_KEY"] = app.config.get("SECRET_KEY") or os.environ["SHOP_SECRET_KEY"]
+class UserAdmin(AdminAccess, ModelView):
+    column_list = ("id", "name", "phone", "created_at")
+    can_create = False
+    can_edit = False
+    can_delete = False
+
+
 admin = Admin(app, name="Snack Shop", index_view=ShopAdminIndex())
 admin.add_view(ProductAdmin(Product, db, name="Products"))
 admin.add_view(OrderAdmin(Order, db, name="Orders"))
 admin.add_view(OrderItemAdmin(OrderItem, db, name="Order Items"))
+admin.add_view(UserAdmin(User, db, name="Users"))
