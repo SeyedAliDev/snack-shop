@@ -1,0 +1,108 @@
+{% extends 'admin/master.html' %}
+
+{% block body %}
+<div dir="rtl" style="text-align: right;">
+  <h2>جزئیات سفارش #{{ order.id }}</h2>
+  <p><a class="btn btn-secondary btn-sm" href="{{ url_for('order.index_view') }}">بازگشت به سفارش‌ها</a></p>
+
+  <table class="table table-bordered table-sm">
+    <tbody>
+      <tr><th style="width: 220px;">وضعیت پرداخت</th><td>{{ order.status }}</td></tr>
+      <tr><th>وضعیت ارسال</th><td>{{ order.shipping_status }}</td></tr>
+      <tr><th>کاربر</th><td>{{ order.user_id if order.user_id is not none else '—' }}</td></tr>
+      <tr><th>نام گیرنده</th><td>{{ order.recipient_name or '—' }}</td></tr>
+      <tr><th>تلفن گیرنده</th><td>{{ order.recipient_phone or '—' }}</td></tr>
+      <tr><th>آدرس گیرنده</th><td>{{ order.shipping_address or '—' }}</td></tr>
+      <tr><th>جمع کالاها (تومان)</th><td>{{ "{:,}".format(order.subtotal) }}</td></tr>
+      <tr><th>تخفیف (تومان)</th><td>{{ "{:,}".format(order.discount_total) if order.discount_total is not none else '—' }}</td></tr>
+      <tr><th>هزینهٔ ارسال (تومان)</th><td>{{ "{:,}".format(order.shipping_fee) if order.shipping_fee is not none else '—' }}</td></tr>
+      <tr><th>مبلغ نهایی (تومان)</th><td>{{ "{:,}".format(order.total) if order.total is not none else '—' }}</td></tr>
+      <tr><th>کد رهگیری</th><td>{{ order.tracking_code or '—' }}</td></tr>
+      <tr><th>زمان ارسال</th><td>{{ order.shipped_at or '—' }}</td></tr>
+    </tbody>
+  </table>
+
+  <h3>اقلام سفارش</h3>
+  <div class="table-responsive">
+    <table class="table table-striped table-bordered table-sm">
+      <thead>
+        <tr>
+          <th>محصول</th>
+          <th>تعداد</th>
+          <th>قیمت پایه واحد (تومان)</th>
+          <th>تخفیف (٪)</th>
+          <th>قیمت مؤثر واحد (تومان)</th>
+          <th>جمع ردیف (تومان)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td>{{ item.product_name }} (#{{ item.product_id }})</td>
+          <td>{{ item.quantity }}</td>
+          <td>{{ "{:,}".format(item.base_unit_price) if item.base_unit_price is not none else '—' }}</td>
+          <td>{{ item.discount_percent }}</td>
+          <td>{{ "{:,}".format(item.unit_price) }}</td>
+          <td>{{ "{:,}".format(item.line_total) if item.line_total is not none else '—' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6">ردیفی ثبت نشده است.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <h3>پرداخت‌ها</h3>
+  <div class="table-responsive">
+    <table class="table table-striped table-bordered table-sm">
+      <thead>
+        <tr>
+          <th>شناسه</th>
+          <th>وضعیت</th>
+          <th>مبلغ (ریال)</th>
+          <th>محیط</th>
+          <th>Authority</th>
+          <th>کد مرجع</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for payment in payments %}
+        <tr>
+          <td>{{ payment.id }}</td>
+          <td>{{ payment.status }}</td>
+          <td>{{ "{:,}".format(payment.amount_rial) }} ریال</td>
+          <td>{{ payment.environment }}</td>
+          <td>{{ payment.authority or '—' }}</td>
+          <td>{{ payment.ref_id if payment.ref_id is not none else '—' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6">پرداختی ثبت نشده است.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <h3>مدیریت ارسال</h3>
+  {% if order.status != 'paid' %}
+    <div class="alert alert-warning">برای تغییر وضعیت ارسال، سفارش باید پرداخت‌شده باشد. وضعیت مالی از این پنل قابل تغییر نیست.</div>
+  {% elif order.shipping_status == 'unfulfilled' %}
+    <form method="post" action="{{ url_for('order.shipping_action', order_id=order.id) }}" class="form-inline">
+      <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+      <input type="hidden" name="action" value="processing">
+      <button type="submit" class="btn btn-primary">شروع آماده‌سازی</button>
+    </form>
+  {% elif order.shipping_status == 'processing' %}
+    <form method="post" action="{{ url_for('order.shipping_action', order_id=order.id) }}" class="form-inline">
+      <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+      <input type="hidden" name="action" value="shipped">
+      <label for="tracking_code" class="mr-2">کد رهگیری (الزامی):</label>
+      <input type="text" id="tracking_code" name="tracking_code" class="form-control mr-2" maxlength="100" required>
+      <button type="submit" class="btn btn-success">ثبت ارسال شد</button>
+    </form>
+  {% elif order.shipping_status == 'shipped' %}
+    <div class="alert alert-success">سفارش ارسال شده است. کد رهگیری: {{ order.tracking_code }}</div>
+  {% else %}
+    <div class="alert alert-warning">وضعیت ارسال نامعتبر است.</div>
+  {% endif %}
+</div>
+{% endblock %}
